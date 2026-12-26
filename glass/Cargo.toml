@@ -1,0 +1,48 @@
+[package]
+name = "tiny-notes-lg"
+version = "2.7.0"
+edition = "2021"
+description = "极简便签 · 液态玻璃版（基于 liquid-glass-rs）"
+license = "MIT"
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Graphics_Dwm",
+    "Win32_Media",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_UI_Accessibility",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Clone et4f/liquid-glass-rs alongside the tiny-notes repository. See README.md.
+glass-core = { package = "liquidglass-core", path = "../../liquid-glass-rs/crates/liquidglass-core" }
+glass-d3d11 = { package = "liquidglass-d3d11", path = "../../liquid-glass-rs/crates/liquidglass-d3d11" }
+glass-backdrop = { package = "liquidglass-backdrop", path = "../../liquid-glass-rs/crates/liquidglass-backdrop" }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

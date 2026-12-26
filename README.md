@@ -1,8 +1,26 @@
 # 极简便签 · Tiny Notes
 
-一张置顶的 Windows 桌面便签。写完按回车，拖动调整顺序，做完点一下就会移到「已完成」。便签和备份保存在本机。
+Windows 桌面置顶待办清单。选择经典版或液态玻璃版，便签与备份保存在本机。
 
-**[下载 Windows x64 版](https://github.com/et4f/tiny-notes/releases/latest)** · [使用说明](packaging/使用说明.txt) · [从源码构建](#编译与验证)
+| Windows x64 | 适合的用法 | 下载和源码 |
+| --- | --- | --- |
+| **液态玻璃版 2.7.0** | 桌面折射、浅深色、五档透明度与磨砂、正文编辑 | [下载玻璃版](https://github.com/et4f/tiny-notes/releases/tag/glass-v2.7.0) · [使用和构建](glass/) |
+| **经典版 1.2.3** | 黑白灰界面，点击整行切换完成状态 | [下载经典版](https://github.com/et4f/tiny-notes/releases/tag/v1.2.3) · [使用说明](packaging/使用说明.txt) |
+
+两个版本共用本地数据和单实例锁。切换前请提交草稿、备份 `%APPDATA%\极简便签`，再从托盘退出正在运行的版本。两个发行包均未签名。
+
+## 液态玻璃版
+
+<p>
+  <img src="glass/docs/light.png" width="330" alt="玻璃版浅色界面">
+  <img src="glass/docs/dark.png" width="330" alt="玻璃版深色界面">
+</p>
+
+玻璃版采用 AI 生成的 Rust 代码，基于 [liquid-glass-rs](https://github.com/et4f/liquid-glass-rs) 渲染。窗口从本机桌面采样。点正文可编辑，悬停时右侧出现完成和删除按钮。解压分享包，打开「材质展示.html」可离线比较折射与磨砂。示例图使用虚构便签和固定背景。
+
+## 经典版
+
+以下操作和根目录构建命令适用于经典版。玻璃版的使用说明和编译步骤见 [glass/README.md](glass/README.md)。
 
 <p>
   <img src="docs/quick-add.gif" width="360" alt="点击加号，输入多行待办并保存的演示">
@@ -11,7 +29,7 @@
 
 ## 开始使用
 
-1. 在 [Releases](https://github.com/et4f/tiny-notes/releases) 下载文件名以 `windows-x64-unsigned.zip` 结尾的压缩包。适用于 Windows 10 和 11 的 x64 版本。
+1. 在 [经典版发布页](https://github.com/et4f/tiny-notes/releases/tag/v1.2.3) 下载文件名以 `windows-x64-unsigned.zip` 结尾的压缩包。适用于 Windows 10 和 11 的 x64 版本。
 2. 将压缩包解压到独立文件夹。首次使用直接双击其中的 `.exe` 文件。升级时先在旧版中提交草稿，再右键选择「退出」。
 3. 点击右上角的加号，或在便签窗口中按 `Ctrl + N` 新建。按 `Enter` 保存，按 `Ctrl + Enter` 换行。
 
