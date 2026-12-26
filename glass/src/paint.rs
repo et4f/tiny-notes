@@ -337,7 +337,7 @@ impl App {
             );
         }
         let measured = &self.layout[idx];
-        let text_top = row_y + self.s(12);
+        let text_top = row_y + self.s(10);
         let left = self.text_left();
         let right = left + self.text_width();
         let (font, color) = if t.done {
@@ -367,7 +367,7 @@ impl App {
             );
             if let Some(&width) = measured.strike_widths.get(i) {
                 let mid = top + step / 2 + self.s(1);
-                // 完成文字用 Light、删除线保持单像素，和粗体的待办拉开层级。
+                // 完成项使用次级文字色和单像素删除线。
                 line(
                     hdc,
                     left,
@@ -473,7 +473,7 @@ impl App {
             dc,
             "还没有便签",
             label,
-            self.font_task,
+            self.font_section,
             cref(self.appearance.palette.text),
             TEXT | DT_CENTER,
         );
@@ -510,7 +510,7 @@ impl App {
         let label = "已完成";
         let left = self.s(24);
         let cy = (hd.top + hd.bottom) as f32 / 2.;
-        let tw = text_width(hdc, label, self.font_summary);
+        let tw = text_width(hdc, label, self.font_section);
         draw_text(
             hdc,
             label,
@@ -519,7 +519,7 @@ impl App {
                 right: w - self.s(65),
                 ..hd
             },
-            self.font_summary,
+            self.font_section,
             cref(pal.ink),
             TEXT,
         );
@@ -682,6 +682,111 @@ impl App {
         }
     }
 
+    unsafe fn paint_slider(&self, hdc: HDC, item: usize, label: &str, row: RECT) {
+        use windows_sys::Win32::Graphics::Gdi::DT_RIGHT;
+        let pal = self.appearance.palette;
+        let level = self.slider_level(item);
+        let (lo, hi, value) = match item {
+            5 => (
+                "细",
+                "粗",
+                format!(
+                    "{} · {}",
+                    crate::app::font_weight_name(self.font_weight),
+                    self.font_weight
+                ),
+            ),
+            6 => ("小", "大", self.font_size.to_string()),
+            _ => ("轻", "重", format!("{level}%")),
+        };
+        let track = self.slider_track(item);
+        let mid = (row.top + row.bottom) / 2;
+        let title = RECT { bottom: mid, ..row };
+        let markers = RECT { top: mid, ..row };
+        draw_text(hdc, label, title, self.font_menu, cref(pal.text), TEXT);
+        draw_text(
+            hdc,
+            &value,
+            title,
+            self.font_value,
+            cref(pal.accent),
+            TEXT | DT_RIGHT,
+        );
+        draw_text(hdc, lo, markers, self.font_value, cref(pal.sub), TEXT);
+        draw_text(
+            hdc,
+            hi,
+            markers,
+            self.font_value,
+            cref(pal.sub),
+            TEXT | DT_RIGHT,
+        );
+        let x = track.x(level);
+        let y = track.y;
+        let half = self.s(2);
+        let bar = RECT {
+            left: track.left - half,
+            right: track.right + half,
+            top: y - half,
+            bottom: y + half,
+        };
+        let hc = self.appearance.high_contrast;
+        round_fill(
+            hdc,
+            bar,
+            half,
+            Some(argb(pal.ink, if hc { 255 } else { 53 })),
+            None,
+            0,
+        );
+        round_fill(
+            hdc,
+            RECT {
+                right: x + half,
+                ..bar
+            },
+            half,
+            Some(argb(pal.accent, 255)),
+            None,
+            0,
+        );
+        let dragging = self.active_slider().is_some_and(|d| d.item == item);
+        let r = track.radius;
+        let thumb = RECT {
+            left: x - r,
+            right: x + r,
+            top: y - r,
+            bottom: y + r,
+        };
+        if dragging {
+            round_fill(
+                hdc,
+                inset(thumb, -self.s(3)),
+                r + self.s(3),
+                Some(argb(pal.accent, 58)),
+                None,
+                0,
+            );
+        }
+        let shadow = RECT {
+            top: thumb.top + self.s(1),
+            bottom: thumb.bottom + self.s(2),
+            ..thumb
+        };
+        round_fill(hdc, shadow, r, Some(argb((0, 0, 0), 46)), None, 0);
+        round_fill(
+            hdc,
+            thumb,
+            r,
+            Some(argb(if hc { pal.bg } else { WHITE }, 255)),
+            Some(argb(
+                if hc { pal.text } else { pal.accent },
+                if dragging || hc { 255 } else { 112 },
+            )),
+            self.s(if dragging || hc { 2 } else { 1 }),
+        );
+    }
+
     pub(crate) unsafe fn paint_menu(&self, hdc: HDC, glass: bool) {
         let Some(menu) = self.menu.as_ref() else {
             return;
@@ -728,23 +833,22 @@ impl App {
                 right: item.right - self.s(12),
                 ..item
             };
-            draw_text(hdc, label, row, self.font_edit, cref(pal.text), TEXT);
+            if matches!(i, 3..=6) {
+                self.paint_slider(hdc, i, label, row);
+                continue;
+            }
+            draw_text(hdc, label, row, self.font_menu, cref(pal.text), TEXT);
             let value = match i {
                 1 => self.appearance.mode.name().to_owned(),
                 2 if self.appearance.high_contrast => "高对比度".to_owned(),
                 2 => self.appearance.glass.name().to_owned(),
-                3 => crate::theme::TRANSPARENCY_NAMES[self.appearance.transparency as usize]
-                    .to_owned(),
-                4 => crate::theme::FROST_NAMES[self.appearance.frost as usize].to_owned(),
-                5 => crate::app::font_weight_name(self.font_weight).to_owned(),
-                6 => self.font_size.to_string(),
                 _ => String::new(),
             };
             draw_text(
                 hdc,
                 &value,
                 row,
-                self.font_summary,
+                self.font_value,
                 cref(pal.accent),
                 TEXT | windows_sys::Win32::Graphics::Gdi::DT_RIGHT,
             );

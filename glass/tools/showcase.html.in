@@ -32,6 +32,14 @@ h1{font-size:clamp(42px,5.1vw,68px);line-height:1.15;letter-spacing:-.047em;marg
 .group button{font-size:14px;padding:8px 16px;border-radius:10px;white-space:nowrap;color:var(--sub)}
 .group button[aria-pressed=true]{background:var(--active);box-shadow:0 2px 5px #21345216;color:inherit;font-weight:600}
 #options button{padding:8px 11px}
+#tuning,#typeControls{display:grid;gap:16px;margin-top:12px}
+.tune{display:grid;grid-template-columns:1.4em minmax(0,1fr) 1.4em;align-items:center;gap:5px 14px;color:var(--sub);font-size:14px}
+.tune label{grid-column:1/3;grid-row:1;font-size:16px;font-weight:600;color:inherit}
+.tune output{grid-column:2/4;grid-row:1;justify-self:end;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--blue);font-weight:600;text-align:right}
+.tune .end{justify-self:end}
+.tune input[type=range]{width:100%;margin:0;touch-action:pan-y}
+#mix{width:100%;height:100%;display:block}
+#defaults,#fontDefaults{justify-self:start;color:var(--blue);font-size:14px}
 input[type=range]{accent-color:#437aff;min-width:60px;width:54%;height:30px}
 .caption{font-size:12px;line-height:1.8;color:var(--quiet);margin-top:32px}
 figure{margin:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:17px;transform:translateX(4%)}
@@ -50,24 +58,36 @@ aside{max-width:500px;width:100%;padding:0;margin:auto}h1{font-size:40px;margin:
 #note{font-size:14px;line-height:1.7;min-height:3.4em}.tabs{margin:4px 0 9px}.tabs button{height:42px;font-size:14px}
 .caption{margin-top:10px;font-size:11px}.row{min-height:47px}.group button,#options button{padding:7px 10px;font-size:13px}
 figure{transform:none}.stageLabels,.stage{width:min(92%,380px)}header small{font-size:10px;letter-spacing:1px}}
-@media(max-width:410px){header small{letter-spacing:0}header>div{font-size:16px}.tabs{gap:17px}.row{font-size:13px}#options button{padding:7px}}
+@media(max-width:410px){header small{letter-spacing:0}header>div{font-size:16px}.tabs{gap:12px}.row{font-size:13px}#options button{padding:7px}}
 </style></head>
 <body>
 <header><div><span class="mark" aria-hidden="true"></span>liquid-glass-rs</div><small>RUST · WIN32 · D3D11</small></header>
 <main>
 <aside>
-<div class="eyebrow">材质展示　/　2.7.0</div>
+<div class="eyebrow">材质展示　/　2.7.2</div>
 <h1>极简便签</h1>
 <p id="note" aria-live="polite"></p>
 <nav class="tabs" id="modes" aria-label="展示内容"></nav>
 <div class="row">外观<div class="group" id="themes" role="group" aria-label="外观"></div></div>
 <div class="row" id="comparison"><label for="slide">分界位置</label><input id="slide" type="range" min="0" max="100" value="32"><button id="reset">居中</button></div>
+<div id="tuning">
+<div class="tune"><label for="transparency">透明度</label><output id="tval" for="transparency">50%</output>
+<span>轻</span><input type="range" min="0" max="100" value="50" id="transparency"><span class="end">重</span></div>
+<div class="tune"><label for="frost">磨砂度</label><output id="fval" for="frost">50%</output>
+<span>轻</span><input type="range" min="0" max="100" value="50" id="frost"><span class="end">重</span></div>
+<button type="button" id="defaults">恢复默认</button></div>
+<section id="typeControls" hidden aria-label="字体预览">
+<div class="tune"><label for="weight">字重</label><output id="weightValue" for="weight">中等 · 500</output>
+<span>细</span><input type="range" min="300" max="700" step="100" value="500" id="weight"><span class="end">粗</span></div>
+<div class="tune"><label for="size">字号</label><output id="sizeValue" for="size">17</output>
+<span>小</span><input type="range" min="11" max="20" step="1" value="17" id="size"><span class="end">大</span></div>
+<button type="button" id="fontDefaults">恢复默认</button></section>
 <div class="row" id="choice" hidden><span id="title"></span><div class="group" id="options" role="group" aria-labelledby="title"></div></div>
-<p class="caption">离线预览 · 使用同一组虚构便签和固定背景<br>画面由应用的 D3D11 渲染器导出，实际效果随桌面变化。</p>
+<p class="caption">离线预览 · 使用同一组虚构便签和固定背景<br>字体逐档实际渲染，玻璃强度由样本插值预览。</p>
 </aside>
 <figure><figcaption class="stageLabels"><span id="left"></span><b id="right"></b></figcaption>
 <div id="stage" class="stage split">
-<img id="after" alt="新版便签预览"><img id="before" alt="2.6.0 便签预览"><span id="bar"></span>
+<canvas id="mix" width="760" height="1052" role="img" aria-label="透明度和磨砂度的组合预览"></canvas><img id="after" alt="新版便签预览"><img id="before" alt="2.6.0 便签预览"><span id="bar"></span>
 </div></figure>
 </main>
 <script>
@@ -75,12 +95,13 @@ const images=__RENDERS__;
 const $=s=>document.getElementById(s);
 const root=document.documentElement;
 const stage=$('stage'),slide=$('slide');
-let mode=0,dark=false,level=2,interaction=0;
-const labels=['无','轻','标准','较强','强'],scenes=['悬停','输入','菜单','拉伸'];
+let mode=3,dark=false,interaction=0;
+const scenes=['悬停','输入','菜单','拉伸'];
 const intros=[
 '左右拖动分界线，观察右侧暖色亮带穿过卡片边缘时的弯折。',
-'切换磨砂度，观察背景细纹和色带的变化。文字在玻璃上方单独绘制，始终保持清晰。',
-'查看悬停、输入、打开菜单和拉伸窗口时的外观。拉伸期间整张便签会暂时虚化。'
+'向右拖动透明度，让壁纸透出来。向右拖动磨砂度，柔化背景细节。',
+'查看悬停、输入、打开菜单和拉伸窗口时的外观。拉伸期间整张便签会暂时虚化。',
+'拖动字重和字号，观察正文粗细和换行变化。这里使用默认玻璃强度。'
 ];
 function group(id,values,action){
  const box=$(id);box.replaceChildren();
@@ -88,8 +109,51 @@ function group(id,values,action){
 }
 function active(id,i){Array.from($(id).children).forEach((b,k)=>b.setAttribute('aria-pressed',String(i===k)))}
 group('themes',['浅色','深色'],i=>dark=i===1);
-group('modes',['版本对比','磨砂度','操作预览'],i=>{mode=i;setOptions()});
-function setOptions(){group('options',mode===1?labels:scenes,i=>{if(mode===1)level=i;else interaction=i})}
+const modes=[3,1,2,0];
+group('modes',['字体','玻璃强度','操作预览','版本对比'],i=>mode=modes[i]);
+group('options',scenes,i=>interaction=i);
+const ctx=$('mix').getContext('2d'),cache=new Map();
+let generation=0;
+function sample(theme,t,f){
+ const key=theme+'_studio_transparency='+t+'_frost='+f;
+ if(!cache.has(key)){
+  const img=new Image();img.src=images[key];
+  cache.set(key,img.decode().then(()=>img));
+ }
+ return cache.get(key);
+}
+async function tune(){
+ const id=++generation;
+ const t=+$('transparency').value,f=+$('frost').value;
+ $('tval').textContent=t+'%';$('fval').textContent=f+'%';
+ const x=t/25,y=f/25,i=Math.floor(x),j=Math.floor(y);
+ const theme=dark?'dark':'light';
+ const samples=[];
+ for(const a of new Set([i,Math.ceil(x)]))for(const b of new Set([j,Math.ceil(y)])){
+   const weight=(1-Math.abs(x-a))*(1-Math.abs(y-b));
+   if(weight>0)samples.push([sample(theme,a,b),weight]);
+ }
+ const frames=await Promise.all(samples.map(pair=>pair[0]));
+ if(id!==generation||mode!==1)return;
+ ctx.clearRect(0,0,760,1052);
+ ctx.save();ctx.globalCompositeOperation='lighter';
+ frames.forEach((image,k)=>{ctx.globalAlpha=samples[k][1];ctx.drawImage(image,0,0)});
+ ctx.restore();
+}
+$('transparency').oninput=$('frost').oninput=tune;
+$('defaults').onclick=()=>{$('transparency').value=$('frost').value=50;tune()};
+function previewType(){
+ const w=+$('weight').value, s=+$('size').value;
+ const names=['细','常规','中等','半粗','粗'];
+ const desc=names[w/100-3]+' · '+w;
+ $('weightValue').textContent=desc;
+ $('weight').setAttribute('aria-valuetext',desc);
+ $('sizeValue').textContent=s;
+ $('right').textContent='字重 '+w+'　字号 '+s;
+ $('after').src=images[(dark?'dark':'light')+'_studio_weight='+w+'_size='+s];
+}
+$('weight').oninput=$('size').oninput=previewType;
+$('fontDefaults').onclick=()=>{$('weight').value=500;$('size').value=17;previewType()};
 function split(){
  stage.style.setProperty('--position',slide.value+'%');
  $('bar').hidden=mode!==0||+slide.value===0||+slide.value===100;
@@ -98,15 +162,19 @@ function split(){
 function update(){
  let theme=dark?'dark':'light';
  root.classList.toggle('dark',dark);stage.classList.toggle('split',!mode);
- active('themes',dark?1:0);active('modes',mode);active('options',mode===1?level:interaction);
+ active('themes',dark?1:0);active('modes',modes.indexOf(mode));active('options',interaction);
  $('note').textContent=intros[mode];
- $('choice').hidden=!mode;$('comparison').hidden=!!mode;
- $('title').textContent=mode===1?'磨砂度':'界面';
- $('left').textContent=mode?'2.7.0  ·  '+(dark?'深色':'浅色'):'左侧　2.6.0';
- $('right').textContent=mode===1?labels[level]:mode===2?scenes[interaction]:'右侧　2.7.0';
+ $('typeControls').hidden=mode!==3;
+ $('choice').hidden=mode!==2;$('comparison').hidden=!!mode;
+ $('tuning').hidden=mode!==1;$('mix').hidden=mode!==1;$('after').hidden=mode===1;
+ $('title').textContent='界面';
+ $('left').textContent=mode?'2.7.2  ·  '+(dark?'深色':'浅色'):'左侧　2.6.0';
+ $('right').textContent=mode===1?'强度预览':mode===2?scenes[interaction]:'右侧　2.7.2';
  $('before').hidden=!!mode;
  if(!mode)$('before').src=images[theme+'_before'];
- const key=mode===1?['frost=0','frost=1','','frost=3','frost=4'][level]:mode===2?['hover-toggle','input','menu','frost'][interaction]:'';
+ if(mode===1){split();tune();return}
+ if(mode===3){split();previewType();return}
+ const key=mode===2?['hover-toggle','input','menu','frost'][interaction]:'';
  $('after').src=images[theme+'_studio'+(key?'_'+key:'')];split();
 }
 function move(e){const r=stage.getBoundingClientRect();slide.value=Math.round(100*(e.clientX-r.left)/r.width);split()}

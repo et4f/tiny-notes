@@ -119,7 +119,11 @@ impl App {
 
     pub fn editor_rect(&self) -> RECT {
         let r = self.input_rect();
-        let line = self.composer.line_height.max(self.s(16));
+        let line = if self.composer.line_height > 0 {
+            self.composer.line_height
+        } else {
+            self.s(Self::edit_size(self.font_size) + 4)
+        };
         let top = self.s(40) - line / 2 - 1;
         RECT {
             left: r.left + self.s(20),
@@ -259,11 +263,26 @@ impl App {
         } else {
             ""
         };
-        let dates = vec![format!(
-            "{day}  {:02}:{:02}{suffix}",
-            stamp.hour, stamp.minute
-        )];
-        let height = self.s(28) + lines.len() as i32 * self.line_step() + self.meta_h();
+        let time = format!("{:02}:{:02}{suffix}", stamp.hour, stamp.minute);
+        let date = format!("{day}  {time}");
+        // 窄窗里保留年份与完成时间。遇到长日期先尝试紧凑格式，再分两行。
+        let dates = if text_width(dc, &date, self.font_small) <= width {
+            vec![date]
+        } else {
+            let short = if now.year == stamp.year {
+                format!("{:02}-{:02}", stamp.month, stamp.day)
+            } else {
+                format!("{}-{:02}-{:02}", stamp.year, stamp.month, stamp.day)
+            };
+            let compact = format!("{short}  {time}");
+            if text_width(dc, &compact, self.font_small) <= width {
+                vec![compact]
+            } else {
+                vec![short, time]
+            }
+        };
+        let height =
+            self.s(24) + lines.len() as i32 * self.line_step() + dates.len() as i32 * self.meta_h();
         MeasuredRow {
             lines,
             strike_widths,

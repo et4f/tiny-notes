@@ -180,7 +180,7 @@ impl App {
             item.hDC,
             label,
             r,
-            self.font_edit,
+            self.font_menu,
             cref(fg),
             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
         );

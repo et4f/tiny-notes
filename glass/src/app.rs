@@ -30,25 +30,11 @@ const SAVE_RETRY_MS: u32 = 10_000;
 
 /// 单条便签的最大字符数。
 pub const MAX_TASK_CHARS: usize = 1200;
-pub const FONT_DEFAULT: i32 = 16;
+pub const FONT_DEFAULT: i32 = 17;
 pub const FONT_MIN: i32 = 11;
 pub const FONT_MAX: i32 = 20;
 pub const FONT_WEIGHT_DEFAULT: i32 = 500;
 pub const FONT_WEIGHTS: [i32; 5] = [300, 400, 500, 600, 700];
-
-pub fn next_font_weight(weight: i32) -> i32 {
-    let current = FONT_WEIGHTS.iter().position(|&w| w == weight).unwrap_or(2);
-    FONT_WEIGHTS[(current + 1) % FONT_WEIGHTS.len()]
-}
-
-pub fn next_font_size(size: i32) -> i32 {
-    let size = size.clamp(FONT_MIN, FONT_MAX);
-    if size >= FONT_MAX {
-        FONT_MIN
-    } else {
-        size + 1
-    }
-}
 
 pub fn font_weight_name(weight: i32) -> &'static str {
     match weight {
@@ -97,7 +83,36 @@ pub unsafe fn app_mut() -> &'static mut App {
 }
 
 #[derive(Clone, Copy)]
+pub struct SliderDrag {
+    pub item: usize,
+    start: u8,
+    offset: i32,
+    scroll: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct SliderTrack {
+    pub left: i32,
+    pub right: i32,
+    pub y: i32,
+    pub radius: i32,
+    pub max: u8,
+}
+
+impl SliderTrack {
+    pub fn x(self, value: u8) -> i32 {
+        let max = i32::from(self.max);
+        self.left + ((self.right - self.left) * i32::from(value.min(self.max)) + max / 2) / max
+    }
+    fn value(self, x: i32) -> u8 {
+        let width = (self.right - self.left).max(1);
+        (((x - self.left).clamp(0, width) * i32::from(self.max) + width / 2) / width) as u8
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct MenuState {
+    pub slider: Option<SliderDrag>,
     pub rect: RECT,
     pub hover: Option<usize>,
     /// 正在淡出：不再响应悬停和点击。
@@ -151,6 +166,9 @@ pub struct App {
     pub font_small: HFONT,
     pub font_summary: HFONT,
     pub font_edit: HFONT,
+    pub font_menu: HFONT,
+    pub font_value: HFONT,
+    pub font_section: HFONT,
     pub input_brush: HBRUSH,
     pub glass_input_brush: HBRUSH,
     pub composer: crate::input::Composer,
@@ -264,7 +282,7 @@ impl App {
             ),
             selected: None,
             layout: Vec::new(),
-            font_title: make_font(30, 700, dpi, font_face()),
+            font_title: make_font(28, 700, dpi, font_face()),
             dirty: pending.is_some(),
             save_warning: pending.as_ref().map(|_| "已存副本"),
             has_pending: pending.is_some(),
@@ -291,10 +309,18 @@ impl App {
             resize_start_h: 0,
             paths,
             font_task: make_font(font_size, font_weight, dpi, font_face()),
-            font_done: make_font(font_size, (font_weight - 100).max(300), dpi, font_face()),
-            font_small: make_font(Self::small_size_of(font_size), 400, dpi, font_face()),
-            font_summary: make_font(Self::summary_size_of(font_size), 500, dpi, font_face()),
-            font_edit: make_font(FONT_DEFAULT, 400, dpi, font_face()),
+            font_done: make_font(font_size, Self::done_weight(font_weight), dpi, font_face()),
+            font_small: make_font(Self::small_size_of(font_size), 500, dpi, font_face()),
+            font_summary: make_font(15, 500, dpi, font_face()),
+            font_menu: make_font(16, 500, dpi, font_face()),
+            font_value: make_font(14, 500, dpi, font_face()),
+            font_section: make_font(16, 600, dpi, font_face()),
+            font_edit: make_font(
+                Self::edit_size(font_size),
+                Self::edit_weight(font_weight),
+                dpi,
+                font_face(),
+            ),
             input_brush: CreateSolidBrush(cref(GLASS)),
             glass_input_brush: CreateSolidBrush(cref(crate::glass::INPUT_BG)),
             composer: Default::default(),
@@ -340,82 +366,70 @@ impl App {
     }
 
     pub fn line_step(&self) -> i32 {
-        self.s(self.font_size + 6)
+        self.s(self.font_size + 7)
     }
 
-    /// 时间行字号（随正文缩放，最小 9）。
-    pub fn small_size_of(font_size: i32) -> i32 {
-        (font_size - 4).clamp(12, 14)
+    // 输入框和注释设可读下限。菜单和分组标题保持固定，调节时控件不会跳动。
+    pub fn edit_size(size: i32) -> i32 {
+        size.clamp(16, 20)
     }
-
-    /// 统计与已完成标题的字号。
-    pub fn summary_size_of(font_size: i32) -> i32 {
-        (font_size - 1).clamp(14, 18)
+    fn edit_weight(weight: i32) -> i32 {
+        weight.clamp(500, 600)
     }
-
-    pub fn small_font_size(&self) -> i32 {
-        Self::small_size_of(self.font_size)
+    fn done_weight(weight: i32) -> i32 {
+        weight.min(500).min((weight - 100).max(400))
     }
-
+    fn small_size_of(size: i32) -> i32 {
+        (size - 4).clamp(12, 15)
+    }
     pub fn meta_h(&self) -> i32 {
-        self.s(self.small_font_size() + 4)
+        self.s(Self::small_size_of(self.font_size) + 5)
     }
 
-    /// 更换字号并重建字体；字号没变化时什么也不做。
     pub unsafe fn set_font_size(&mut self, size: i32) {
-        let size = size.clamp(FONT_MIN, FONT_MAX);
-        if size == self.font_size {
+        self.set_text_style(size.clamp(FONT_MIN, FONT_MAX), self.font_weight);
+    }
+
+    pub unsafe fn set_font_weight(&mut self, weight: i32) {
+        if FONT_WEIGHTS.contains(&weight) {
+            self.set_text_style(self.font_size, weight);
+        }
+    }
+
+    unsafe fn set_text_style(&mut self, size: i32, weight: i32) {
+        if (size, weight) == (self.font_size, self.font_weight) {
             return;
         }
-        self.font_size = size;
+        let old_edit = (
+            Self::edit_size(self.font_size),
+            Self::edit_weight(self.font_weight),
+        );
+        let edit = (Self::edit_size(size), Self::edit_weight(weight));
         let old_task = self.font_task;
         let old_done = self.font_done;
         let old_small = self.font_small;
-        let old_summary = self.font_summary;
-        self.font_task = make_font(size, self.font_weight, self.dpi, font_face());
-        self.font_done = make_font(
-            size,
-            (self.font_weight - 100).max(300),
-            self.dpi,
-            font_face(),
-        );
-        self.font_small = make_font(self.small_font_size(), 400, self.dpi, font_face());
-        self.font_summary = make_font(Self::summary_size_of(size), 500, self.dpi, font_face());
-        for old in [old_task, old_done, old_small, old_summary] {
-            if !old.is_null() {
-                DeleteObject(old);
-            }
-        }
-        self.rebuild_heights();
-        self.scroll = self.scroll.min(self.max_scroll());
-        self.save_pos();
-        InvalidateRect(self.hwnd, null(), 0);
-    }
-
-    /// 更换正文字重并重建字体。标题、日期和统计字样保持不变，避免整个界面跟着失控。
-    pub unsafe fn set_font_weight(&mut self, weight: i32) {
-        if !FONT_WEIGHTS.contains(&weight) || weight == self.font_weight {
-            return;
-        }
+        let old_editor = self.font_edit;
+        self.font_size = size;
         self.font_weight = weight;
-        let old_task = self.font_task;
-        let old_done = self.font_done;
-        self.font_task = make_font(self.font_size, weight, self.dpi, font_face());
-        self.font_done = make_font(
-            self.font_size,
-            (weight - 100).max(300),
-            self.dpi,
-            font_face(),
-        );
-        for old in [old_task, old_done] {
-            if !old.is_null() {
-                DeleteObject(old);
+        self.font_task = make_font(size, weight, self.dpi, font_face());
+        self.font_done = make_font(size, Self::done_weight(weight), self.dpi, font_face());
+        self.font_small = make_font(Self::small_size_of(size), 500, self.dpi, font_face());
+        if old_edit != edit {
+            self.font_edit = make_font(edit.0, edit.1, self.dpi, font_face());
+            self.refresh_editor_font();
+            if !old_editor.is_null() {
+                DeleteObject(old_editor);
+            }
+        }
+        for font in [old_task, old_done, old_small] {
+            if !font.is_null() {
+                DeleteObject(font);
             }
         }
         self.rebuild_heights();
-        self.scroll = self.scroll.min(self.max_scroll());
-        self.save_pos();
-        InvalidateRect(self.hwnd, null(), 0);
+        if !self.hwnd.is_null() {
+            InvalidateRect(self.hwnd, null(), 0);
+        }
     }
 
     /// `delta` 为滚轮增量（一格 120）；返回字号是否真的变了。
@@ -430,7 +444,11 @@ impl App {
         };
         let before = self.font_size;
         self.set_font_size(self.font_size + steps);
-        before != self.font_size
+        if before == self.font_size {
+            return false;
+        }
+        self.save_pos();
+        true
     }
 
     pub unsafe fn scroll_to(&mut self, top: bool) {
@@ -582,39 +600,13 @@ impl App {
         } else {
             old.glass
         };
-        let transparency = if item == 3 {
-            crate::theme::next_glass_level(old.transparency)
-        } else {
-            old.transparency
-        };
-        let frost = if item == 4 {
-            crate::theme::next_glass_level(old.frost)
-        } else {
-            old.frost
-        };
-        if item == 5 {
-            self.set_font_weight(next_font_weight(self.font_weight));
-            return;
-        }
-        if item == 6 {
-            self.set_font_size(next_font_size(self.font_size));
-            return;
-        }
         let mut appearance = crate::theme::Appearance::query(mode, glass);
-        appearance.transparency = transparency;
-        appearance.frost = frost;
+        appearance.transparency = old.transparency;
+        appearance.frost = old.frost;
         self.appearance = appearance;
         self.reduce_motion = !system_animations_enabled();
-        if (1..=4).contains(&item) {
-            let path = self.paths.window_state.with_file_name("appearance.txt");
-            let value = format!(
-                "{},{},{},{}",
-                mode.name(),
-                glass.name(),
-                transparency,
-                frost
-            );
-            let _ = crate::storage::write_atomic(&path, value.as_bytes());
+        if matches!(item, 1 | 2) {
+            self.save_appearance();
         }
         crate::glass::sync_polling(
             self,
@@ -630,8 +622,7 @@ impl App {
         }
         match item {
             Some(0) => self.hide_to_tray(),
-            Some(i @ 1..=4) => self.change_appearance(i),
-            Some(i @ 5..=6) => self.change_appearance(i),
+            Some(i @ 1..=2) => self.change_appearance(i),
             Some(7) => self.request_exit(),
             _ => {}
         }
@@ -885,38 +876,154 @@ impl App {
     }
 
     // ── 右键菜单 ────────────────────────────────────────────────────────────
-    /// 菜单卡片的大小；上下各留 `s(6)`，通常每项高 `s(44)`。
-    /// 窗口压到最小高度时按可用高度收紧行高，给八项菜单留出完整的显示空间。
-    pub fn menu_size(&self) -> (i32, i32) {
-        let available = self.list_bottom() - self.s(16) - self.s(12);
-        let item_h = self
-            .s(44)
-            .min(available / MENU_ITEMS.len() as i32)
-            .max(self.s(24));
-        (self.s(208), item_h * MENU_ITEMS.len() as i32 + self.s(12))
+    fn save_appearance(&self) {
+        let path = self.paths.window_state.with_file_name("appearance.txt");
+        let _ = crate::storage::write_atomic(&path, self.appearance.config().as_bytes());
     }
 
-    /// 菜单里一项的位置；与绘制使用同一套算法。
+    // 四个滑块各占一行半，窄窗也保留完整的标签与命中区域。
+    pub fn menu_size(&self) -> (i32, i32) {
+        let height = (self.list_bottom() - self.s(16)).min(self.s(422));
+        (self.s(262).min(self.width - self.s(20)), height)
+    }
+
     pub fn menu_item_rect(&self, i: usize) -> RECT {
-        let menu = self.menu.as_ref();
+        const UNITS: [i32; 9] = [0, 2, 4, 6, 9, 12, 15, 18, 20];
+        let Some(menu) = self.menu.as_ref() else {
+            return RECT::default();
+        };
         let pad = self.s(6);
-        let (top, item_h, left, right) = match menu {
-            Some(m) => {
-                let item_h = (m.rect.bottom - m.rect.top - pad * 2) / MENU_ITEMS.len() as i32;
-                (
-                    m.rect.top + pad + i as i32 * item_h,
-                    item_h,
-                    m.rect.left + pad,
-                    m.rect.right - pad,
-                )
-            }
-            None => (0, 0, 0, 0),
+        let r = menu.rect;
+        let edge = |n: usize| {
+            r.top + pad + (r.bottom - r.top - pad * 2) * UNITS[n] / UNITS[MENU_ITEMS.len()]
         };
         RECT {
-            left,
-            top,
-            right,
-            bottom: top + item_h,
+            left: r.left + pad,
+            right: r.right - pad,
+            top: edge(i),
+            bottom: edge(i + 1),
+        }
+    }
+
+    pub fn slider_track(&self, item: usize) -> SliderTrack {
+        let row = self.menu_item_rect(item);
+        SliderTrack {
+            left: row.left + self.s(46),
+            right: row.right - self.s(46),
+            y: row.bottom - (row.bottom - row.top) / 4,
+            radius: self.s(10),
+            max: match item {
+                3 | 4 => 100,
+                5 => (FONT_WEIGHTS.len() - 1) as u8,
+                6 => (FONT_MAX - FONT_MIN) as u8,
+                _ => unreachable!("not a slider"),
+            },
+        }
+    }
+
+    pub fn slider_level(&self, item: usize) -> u8 {
+        match item {
+            3 => self.appearance.transparency,
+            4 => self.appearance.frost,
+            5 => FONT_WEIGHTS
+                .iter()
+                .position(|&w| w == self.font_weight)
+                .expect("validated weight") as u8,
+            6 => (self.font_size - FONT_MIN) as u8,
+            _ => unreachable!("not a slider"),
+        }
+    }
+
+    pub fn active_slider(&self) -> Option<SliderDrag> {
+        self.menu.as_ref()?.slider
+    }
+
+    unsafe fn preview_slider(&mut self, item: usize, level: u8) {
+        match item {
+            3 => self.appearance.transparency = level,
+            4 => self.appearance.frost = level,
+            5 => return self.set_font_weight(FONT_WEIGHTS[level as usize]),
+            6 => return self.set_font_size(FONT_MIN + i32::from(level)),
+            _ => unreachable!("not a slider"),
+        }
+        InvalidateRect(self.hwnd, null(), 0);
+    }
+
+    unsafe fn save_slider(&self, item: usize) {
+        match item {
+            3 | 4 => self.save_appearance(),
+            5 | 6 => self.save_pos(),
+            _ => unreachable!("not a slider"),
+        }
+    }
+
+    pub unsafe fn key_slider(&mut self, item: usize, level: u8) {
+        let level = level.min(self.slider_track(item).max);
+        if self.slider_level(item) != level {
+            self.preview_slider(item, level);
+            self.save_slider(item);
+        }
+    }
+
+    pub unsafe fn start_slider(&mut self, item: usize, x: i32, y: i32) {
+        let row = self.menu_item_rect(item);
+        let track = self.slider_track(item);
+        let start = self.slider_level(item);
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        menu.hover = Some(item);
+        InvalidateRect(self.hwnd, null(), 0);
+        // 点击标题只聚焦，拖动圆钮时保留指针和中心的偏移。
+        if y < (row.top + row.bottom) / 2 {
+            return;
+        }
+        let dx = x - track.x(start);
+        let offset = if dx.abs() <= track.radius && x > track.left && x < track.right {
+            dx
+        } else {
+            0
+        };
+        menu.slider = Some(SliderDrag {
+            item,
+            start,
+            offset,
+            scroll: self.scroll,
+        });
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.hwnd);
+        self.move_slider(x);
+    }
+
+    pub unsafe fn move_slider(&mut self, x: i32) {
+        if let Some(drag) = self.active_slider() {
+            let track = self.slider_track(drag.item);
+            let level = if x <= track.left {
+                0
+            } else if x >= track.right {
+                track.max
+            } else {
+                track.value(x - drag.offset)
+            };
+            if self.slider_level(drag.item) != level {
+                self.preview_slider(drag.item, level);
+            }
+        }
+    }
+
+    pub unsafe fn finish_slider(&mut self, cancel: bool) {
+        let Some(drag) = self.menu.as_mut().and_then(|m| m.slider.take()) else {
+            return;
+        };
+        if cancel {
+            self.preview_slider(drag.item, drag.start);
+            self.scroll = drag.scroll.min(self.max_scroll());
+        } else if self.slider_level(drag.item) != drag.start {
+            self.save_slider(drag.item);
+        }
+        InvalidateRect(self.hwnd, null(), 0);
+        // ReleaseCapture 会同步触发 WM_CAPTURECHANGED，先清掉状态。
+        if windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture() == self.hwnd {
+            ReleaseCapture();
         }
     }
 
@@ -931,6 +1038,7 @@ impl App {
         self.hover_delete = false;
         self.hover_toggle = false;
         self.menu = Some(MenuState {
+            slider: None,
             rect: RECT {
                 left,
                 top,
@@ -945,6 +1053,7 @@ impl App {
 
     /// 关闭菜单：先淡出，淡出后才真正移除。已经完全看不见时立即移除。
     pub unsafe fn close_menu(&mut self) {
+        self.finish_slider(false);
         let gone = self.anim_menu.value() <= 0.001;
         match self.menu.as_mut() {
             Some(menu) if !gone => menu.closing = true,
@@ -991,6 +1100,9 @@ impl Drop for App {
             self.free_back_buffer();
             for handle in [
                 self.font_title,
+                self.font_menu,
+                self.font_value,
+                self.font_section,
                 self.font_edit,
                 self.font_done,
                 self.font_task,
@@ -1037,6 +1149,86 @@ mod tests {
         if let Some(dir) = paths.notes.parent() {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn sliders_fit_minimum_window_and_roundtrip_every_percent() {
+        for dpi in [96, 120, 144, 192, 240] {
+            let (mut app, _, _) = unsafe { App::at_dpi(temp_paths("sliders"), dpi) };
+            app.width = app.min_width();
+            app.height = app.min_height();
+            let (w, h) = app.menu_size();
+            assert!(w + app.s(20) <= app.width && h < app.list_bottom());
+            app.menu = Some(MenuState {
+                slider: None,
+                closing: false,
+                hover: None,
+                rect: RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                },
+            });
+            for item in 3..=6 {
+                let row = app.menu_item_rect(item);
+                let track = app.slider_track(item);
+                assert!(
+                    track.y + track.radius <= row.bottom
+                        && track.y - track.radius >= (row.top + row.bottom) / 2
+                );
+                for n in 0..=track.max {
+                    let x = track.x(n);
+                    assert_eq!(track.value(x), n);
+                    assert_eq!(app.menu_item_at(x, track.y), Some(item));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_dates_fit_narrow_windows() {
+        let paths = temp_paths("long-dates");
+        unsafe {
+            let (mut a, _, _) = App::at_dpi(paths.clone(), 96);
+            a.width = a.min_width();
+            a.set_font_size(FONT_MAX);
+            a.tasks[0].done = true;
+            let mut stamp = a.tasks[0].created;
+            stamp.year = 2001;
+            stamp.month = 12;
+            stamp.day = 28;
+            a.tasks[0].done_at = Some(stamp);
+            a.rebuild_heights();
+            let dc = windows_sys::Win32::Graphics::Gdi::GetDC(a.hwnd);
+            let row = &a.layout[0];
+            assert!(row
+                .dates
+                .iter()
+                .all(|v| crate::gfx::text_width(dc, v, a.font_small) <= a.text_width()));
+            assert!(row.dates.join(" ").contains("完成"));
+            windows_sys::Win32::Graphics::Gdi::ReleaseDC(a.hwnd, dc);
+        }
+        drop_dir(&paths);
+    }
+
+    #[test]
+    fn font_sliders_restore_saved_values_and_keep_scroll_in_bounds() {
+        let paths = temp_paths("font-slider-restore");
+        fs::write(&paths.window_state, "100,100,330,360,19,600").unwrap();
+        let (mut app, _, _) = unsafe { App::at_dpi(paths.clone(), 96) };
+        assert_eq!((app.slider_level(5), app.slider_level(6)), (3, 8));
+        for size in [11, 20, 16] {
+            unsafe {
+                app.set_font_size(size);
+            }
+            assert!(app.scroll <= app.max_scroll());
+            assert_eq!(app.font_weight, 600);
+        }
+        assert_eq!(
+            load_window_state(&paths.window_state).unwrap().font_size,
+            Some(19)
+        );
     }
 
     // 创建独立的隐藏窗口，使用实际窗口过程和原生 EDIT，不接触用户数据或托盘。
@@ -1113,49 +1305,120 @@ mod tests {
                     assert_eq!(saved.opaque, app.appearance.opaque);
                 }
             }
-            for (item, values) in [(3usize, [3u8, 4, 0, 1, 2]), (4usize, [3u8, 4, 0, 1, 2])] {
-                let row = app.menu_item_rect(item);
-                for expected in values {
-                    click(row.left + 8, row.top + 8);
-                    let saved = crate::theme::Appearance::load(
-                        &paths.window_state.with_file_name("appearance.txt"),
+            let config = paths.window_state.with_file_name("appearance.txt");
+            fs::write(&config, "浅色,通透,3,1").unwrap();
+            let legacy = crate::theme::Appearance::load(&config);
+            assert_eq!((legacy.transparency, legacy.frost), (75, 25));
+            app.save_appearance();
+            for item in [3, 4] {
+                let track = app.slider_track(item);
+                let point = |x: i32| ((track.y << 16) | (x & 0xffff)) as isize;
+                for expected in [0, 100, 37, 50] {
+                    click(track.x(expected), track.y);
+                    let saved = crate::theme::Appearance::load(&config);
+                    assert_eq!(app.slider_level(item), expected);
+                    assert_eq!(
+                        (saved.transparency, saved.frost),
+                        if item == 3 {
+                            (expected, 50)
+                        } else {
+                            (50, expected)
+                        }
                     );
-                    if item == 3 {
-                        assert_eq!(saved.transparency, expected);
-                        assert_eq!(app.appearance.transparency, expected);
-                        assert_eq!(saved.frost, 2);
-                    } else {
-                        assert_eq!(saved.frost, expected);
-                        assert_eq!(app.appearance.frost, expected);
-                        assert_eq!(saved.transparency, 2);
-                    }
                 }
-            }
-            // 字重与字号也属于可连续调整的外观选项，并且立即保存。
-            let weight_row = app.menu_item_rect(5);
-            for expected in [600, 700, 300, 400, 500] {
-                click(weight_row.left + 8, weight_row.top + 8);
-                assert_eq!(app.font_weight, expected);
-                assert!(app.menu.is_some(), "调整字重后菜单应保持打开");
+                SendMessageW(hwnd, WM_LBUTTONDOWN, 1, point(track.x(50)));
+                SendMessageW(hwnd, WM_MOUSEMOVE, 1, point(track.right + 120));
+                assert_eq!(app.slider_level(item), 100);
+                assert_eq!(crate::theme::Appearance::load(&config).frost, 50);
+                SendMessageW(hwnd, WM_MOUSEMOVE, 1, point(-25));
+                assert_eq!(app.slider_level(item), 0);
+                SendMessageW(hwnd, WM_KEYDOWN, 27, 0);
+                assert_eq!(app.slider_level(item), 50);
+                assert!(app.menu.is_some() && app.active_slider().is_none());
+                SendMessageW(hwnd, WM_LBUTTONDOWN, 1, point(track.x(50)));
+                SendMessageW(hwnd, WM_MOUSEMOVE, 1, point(track.x(71)));
+                SendMessageW(hwnd, WM_CAPTURECHANGED, 0, 0);
+                assert!(app.active_slider().is_none());
+                let saved = crate::theme::Appearance::load(&config);
                 assert_eq!(
-                    load_window_state(&paths.window_state).and_then(|s| s.font_weight),
-                    Some(expected)
+                    if item == 3 {
+                        saved.transparency
+                    } else {
+                        saved.frost
+                    },
+                    71
                 );
+                for (key, expected) in [
+                    (0x24, 0),
+                    (0x25, 0),
+                    (0x27, 1),
+                    (0x23, 100),
+                    (0x27, 100),
+                    (0x25, 99),
+                ] {
+                    SendMessageW(hwnd, WM_KEYDOWN, key, 0);
+                    assert_eq!(app.slider_level(item), expected);
+                }
+                click(track.x(50), track.y);
             }
-            let size_row = app.menu_item_rect(6);
-            for expected in [17, 18, 19, 20, 11, 12, 13, 14, 15, 16] {
-                click(size_row.left + 8, size_row.top + 8);
-                assert_eq!(app.font_size, expected);
-                assert!(app.menu.is_some(), "调整字号后菜单应保持打开");
-                assert_eq!(
-                    load_window_state(&paths.window_state).map(|s| s.font_size),
-                    Some(Some(expected))
-                );
-                assert_eq!(
-                    load_window_state(&paths.window_state).and_then(|s| s.font_weight),
-                    Some(500)
-                );
+            let glass_cfg = fs::read(&config).unwrap();
+            for (item, initial, max) in [(5, 2, 4), (6, (FONT_DEFAULT - FONT_MIN) as u8, 9)] {
+                let track = app.slider_track(item);
+                let pos = |x: i32| ((track.y << 16) | (x & 0xffff)) as isize;
+                let saved = || {
+                    let state = load_window_state(&paths.window_state).unwrap();
+                    (state.font_weight.unwrap(), state.font_size.unwrap())
+                };
+                assert_eq!(track.max, max);
+                assert_eq!(app.slider_level(item), initial);
+                for n in 0..=max {
+                    click(track.x(n), track.y);
+                    assert!(app.menu.is_some());
+                    assert_eq!(app.slider_level(item), n);
+                    assert_eq!(
+                        saved(),
+                        if item == 5 {
+                            (FONT_WEIGHTS[n as usize], FONT_DEFAULT)
+                        } else {
+                            (500, FONT_MIN + i32::from(n))
+                        }
+                    );
+                }
+                let prior = saved();
+                SendMessageW(hwnd, WM_LBUTTONDOWN, 1, pos(track.right));
+                SendMessageW(hwnd, WM_MOUSEMOVE, 1, pos(track.left - 20));
+                assert_eq!(app.slider_level(item), 0);
+                assert_eq!(saved(), prior);
+                SendMessageW(hwnd, WM_KEYDOWN, 27, 0);
+                assert_eq!(app.slider_level(item), max);
+                assert_eq!(saved(), prior);
+                SendMessageW(hwnd, WM_LBUTTONDOWN, 1, pos(track.right));
+                SendMessageW(hwnd, WM_MOUSEMOVE, 1, pos(track.x(1)));
+                SendMessageW(hwnd, WM_CAPTURECHANGED, 0, 0);
+                assert_eq!(app.slider_level(item), 1);
+                assert_eq!(saved(), (app.font_weight, app.font_size));
+                for (key, value) in [
+                    (0x24, 0),
+                    (0x25, 0),
+                    (0x27, 1),
+                    (0x23, max),
+                    (0x27, max),
+                    (0x25, max - 1),
+                ] {
+                    SendMessageW(hwnd, WM_KEYDOWN, key, 0);
+                    assert_eq!(app.slider_level(item), value);
+                    assert_eq!(saved(), (app.font_weight, app.font_size));
+                }
+                click(track.x(initial), track.y);
+                assert_eq!(saved(), (500, FONT_DEFAULT));
+                assert_eq!(fs::read(&config).unwrap(), glass_cfg);
             }
+            assert!(app.zoom_by(120));
+            assert_eq!(
+                load_window_state(&paths.window_state).unwrap().font_size,
+                Some(FONT_DEFAULT + 1)
+            );
+            assert!(app.zoom_by(-120));
             SendMessageW(hwnd, WM_KEYDOWN, 27, 0);
             app.sync_motion();
             // 使用真实分层窗口和虚构列表模拟连续拉伸，禁止桌面捕获。
@@ -1230,6 +1493,19 @@ mod tests {
             set_text("第一行\r\n第二行");
             app.sync_motion();
             assert_eq!(app.composer.lines, 2);
+            let menu_font = app.font_menu;
+            for (size, weight) in [(20, 700), (11, 300), (FONT_DEFAULT, FONT_WEIGHT_DEFAULT)] {
+                app.set_font_size(size);
+                app.set_font_weight(weight);
+                app.sync_motion();
+                assert_eq!(SendMessageW(edit, WM_GETFONT, 0, 0) as HFONT, app.font_edit);
+                assert_eq!(app.font_menu, menu_font);
+                assert_eq!(app.edit_text(), "第一行\r\n第二行");
+                assert_eq!(app.composer.lines, 2);
+                let r = app.editor_rect();
+                assert_eq!(r.bottom - r.top, 2 * app.composer.line_height + 2);
+                assert!(r.bottom < app.input_rect().bottom && r.top > app.input_rect().top);
+            }
             assert!(app.composer.has_draft);
             key(27);
             assert!(!app.composer.open && app.composer.has_draft);

@@ -1,6 +1,6 @@
 [package]
 name = "tiny-notes-lg"
-version = "2.7.0"
+version = "2.7.2"
 edition = "2021"
 description = "极简便签 · 液态玻璃版（基于 liquid-glass-rs）"
 license = "MIT"

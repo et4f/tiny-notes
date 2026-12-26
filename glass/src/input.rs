@@ -404,6 +404,31 @@ impl App {
         InvalidateRect(self.hwnd, null(), 0);
     }
 
+    /// 将新字体交给原生 EDIT 后再销毁旧字体，重算行高、换行与光标位置。
+    pub unsafe fn refresh_editor_font(&mut self) {
+        use windows_sys::Win32::UI::{
+            Controls::EM_SETMARGINS,
+            WindowsAndMessaging::{EC_LEFTMARGIN, EC_RIGHTMARGIN, WM_SETFONT},
+        };
+        if self.edit.is_null() {
+            return;
+        }
+        SendMessageW(self.edit, WM_SETFONT, self.font_edit as usize, 0);
+        SendMessageW(
+            self.edit,
+            EM_SETMARGINS,
+            (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+            0,
+        );
+        self.composer.line_height = 0;
+        self.composer.size = (0, 0);
+        self.position_edit();
+        self.sync_edit_window();
+        if self.composer.open {
+            SendMessageW(self.edit, EM_SCROLLCARET, 0, 0);
+        }
+    }
+
     /// 取实际字体的行高。先确定可用宽度，再向 EDIT 询问自动换行后的行数。
     pub unsafe fn position_edit(&mut self) {
         if self.edit.is_null() {

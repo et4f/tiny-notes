@@ -313,6 +313,10 @@ pub unsafe extern "system" fn wndproc(
                 return 0;
             }
             let (x, y) = xy_from_lparam(lparam);
+            if app.active_slider().is_some() {
+                app.move_slider(x);
+                return 0;
+            }
             if app.drag_pending.is_some() {
                 if !app.drag_active {
                     let dx = (x - app.drag_start.x).abs();
@@ -359,6 +363,9 @@ pub unsafe extern "system" fn wndproc(
         }
         WM_MOUSELEAVE => {
             app.tracking_leave = false;
+            if app.active_slider().is_some() {
+                return 0;
+            }
             if app.menu.is_some() {
                 if let Some(menu) = app.menu.as_mut() {
                     menu.hover = None;
@@ -377,7 +384,12 @@ pub unsafe extern "system" fn wndproc(
                 app.menu = None;
             }
             if app.menu.is_some() {
-                app.choose_menu(app.menu_item_at(x, y));
+                if app.active_slider().is_none() {
+                    match app.menu_item_at(x, y) {
+                        Some(item @ 3..=6) => app.start_slider(item, x, y),
+                        item => app.choose_menu(item),
+                    }
+                }
                 return 0;
             }
             if app.toast_shown() && App::point_in(&app.toast_rect(), x, y) {
@@ -465,6 +477,17 @@ pub unsafe extern "system" fn wndproc(
             SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
             0
         }
+        WM_LBUTTONUP if app.active_slider().is_some() => {
+            app.move_slider(xy_from_lparam(lparam).0);
+            app.finish_slider(false);
+            0
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_CANCELMODE
+            if app.active_slider().is_some() =>
+        {
+            app.finish_slider(true);
+            0
+        }
         WM_LBUTTONUP => {
             if let Some(idx) = app.delete_pending.take() {
                 let (x, y) = xy_from_lparam(lparam);
@@ -482,6 +505,7 @@ pub unsafe extern "system" fn wndproc(
             0
         }
         WM_CAPTURECHANGED => {
+            app.finish_slider(false);
             app.delete_pending = None;
             app.cancel_drag();
             app.finish_resize();
@@ -504,7 +528,7 @@ pub unsafe extern "system" fn wndproc(
             }
             0
         }
-        WM_MOUSEWHEEL if app.resizing => 0,
+        WM_MOUSEWHEEL if app.resizing || app.active_slider().is_some() => 0,
         WM_MOUSEWHEEL => {
             if app.menu.is_some() {
                 app.close_menu();
@@ -570,9 +594,15 @@ pub unsafe extern "system" fn wndproc(
         }
         WM_KEYDOWN => {
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-                VK_DELETE, VK_DOWN, VK_F2, VK_SPACE, VK_UP,
+                VK_DELETE, VK_DOWN, VK_END, VK_F2, VK_HOME, VK_LEFT, VK_RIGHT, VK_SPACE, VK_UP,
             };
             let key = wparam as u16;
+            if app.active_slider().is_some() {
+                if key == VK_ESCAPE {
+                    app.finish_slider(true);
+                }
+                return 0;
+            }
             if app.resizing {
                 if key == VK_ESCAPE {
                     app.finish_resize();
@@ -604,6 +634,20 @@ pub unsafe extern "system" fn wndproc(
             if let Some(menu) = app.menu.as_mut().filter(|m| !m.closing) {
                 let count = crate::app::MENU_ITEMS.len();
                 match key {
+                    VK_LEFT | VK_RIGHT | VK_HOME | VK_END => {
+                        if let Some(item @ 3..=6) = menu.hover {
+                            let level = app.slider_level(item);
+                            let max = app.slider_track(item).max;
+                            let value = match key {
+                                VK_HOME => 0,
+                                VK_END => max,
+                                VK_LEFT => level.saturating_sub(1),
+                                _ => (level + 1).min(max),
+                            };
+                            app.key_slider(item, value);
+                        }
+                        return 0;
+                    }
                     VK_UP | VK_DOWN => {
                         let down = key == VK_DOWN;
                         menu.hover = Some(match menu.hover {

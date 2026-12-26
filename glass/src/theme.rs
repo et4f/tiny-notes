@@ -10,28 +10,33 @@ pub const ACCENT: Rgb = (0, 107, 231);
 pub const DELETE: Rgb = (210, 43, 55);
 pub const BG: Rgb = (27, 29, 36);
 pub const GLASS: Rgb = (44, 46, 53);
-/// 透明度与磨砂度各有五档，第 3 档是原有观感。
-pub const GLASS_LEVELS: usize = 5;
-pub const GLASS_LEVEL_DEFAULT: u8 = 2;
-pub const TRANSPARENCY_NAMES: [&str; GLASS_LEVELS] = ["低", "较低", "标准", "较高", "高"];
-pub const FROST_NAMES: [&str; GLASS_LEVELS] = ["无", "轻", "标准", "较强", "强"];
-const TRANSPARENCY_TINT_DELTA: [i32; GLASS_LEVELS] = [40, 20, 0, -20, -40];
-const TRANSPARENCY_CARD_DELTA: [i32; GLASS_LEVELS] = [36, 18, 0, -18, -36];
-const FROST_BLUR_DELTA: [f32; GLASS_LEVELS] = [-8., -4., 0., 8., 16.];
+pub const GLASS_LEVEL_DEFAULT: u8 = 50;
 
-fn glass_level(level: u8) -> usize {
-    (level as usize).min(GLASS_LEVELS - 1)
+// 前四个字段仍供旧版读取。精确值另存，避免把 1% 到 4% 当作旧档位。
+fn read_level(legacy: Option<&str>, exact: Option<&str>) -> u8 {
+    let parse = |text: &str| text.trim().parse::<u8>().ok();
+    exact
+        .and_then(parse)
+        .map(|x| x.min(100))
+        .or_else(|| legacy.and_then(parse).map(|x| x.min(4) * 25))
+        .unwrap_or(GLASS_LEVEL_DEFAULT)
 }
 
-pub fn next_glass_level(level: u8) -> u8 {
-    ((glass_level(level) + 1) % GLASS_LEVELS) as u8
+fn tint_delta(level: u8, range: i32) -> i32 {
+    // 对称取整，保证 0 / 25 / 50 / 75 / 100 与原来完全一致。
+    let delta = 50 - i32::from(level.min(100));
+    (delta * range + 25 * delta.signum()) / 50
 }
 
 pub fn frost_blur(base: f32, level: u8) -> f32 {
-    if level == 0 {
-        return 0.;
+    let level = level.min(100) as f32;
+    if level <= 25. {
+        (base - 4.).max(0.) * level / 25.
+    } else if level <= 50. {
+        base - (50. - level) * 4. / 25.
+    } else {
+        base + (level - 50.) * 16. / 50.
     }
-    (base + FROST_BLUR_DELTA[glass_level(level)]).max(0.)
 }
 
 #[derive(Clone, Copy)]
@@ -67,7 +72,7 @@ impl Palette {
             GlassMode::Tinted => 236,
             GlassMode::Solid => return self.bg,
         };
-        let tint = (tint + TRANSPARENCY_TINT_DELTA[glass_level(transparency)]).clamp(0, 255) as u8;
+        let tint = (tint + tint_delta(transparency, 40)).clamp(0, 255) as u8;
         let (r, g, b) = over(self.bg, tint, backdrop);
         let luma = (54 * r as i32 + 183 * g as i32 + 19 * b as i32) >> 8;
         let delta = if self.light {
@@ -90,7 +95,7 @@ impl Palette {
         if mode == GlassMode::Solid {
             alpha
         } else {
-            (alpha as i32 + TRANSPARENCY_CARD_DELTA[glass_level(transparency)]).clamp(0, 255) as u8
+            (alpha as i32 + tint_delta(transparency, 36)).clamp(0, 255) as u8
         }
     }
 }
@@ -210,21 +215,28 @@ impl Appearance {
             None if cfg.is_empty() => GlassMode::Clear,
             _ => GlassMode::System,
         };
-        let transparency = parts
-            .next()
-            .and_then(|value| value.trim().parse::<u8>().ok())
-            .map(|value| value.min((GLASS_LEVELS - 1) as u8))
-            .unwrap_or(GLASS_LEVEL_DEFAULT);
-        let frost = parts
-            .next()
-            .and_then(|value| value.trim().parse::<u8>().ok())
-            .map(|value| value.min((GLASS_LEVELS - 1) as u8))
-            .unwrap_or(GLASS_LEVEL_DEFAULT);
+        let legacy_transparency = parts.next();
+        let legacy_frost = parts.next();
+        let transparency = read_level(legacy_transparency, parts.next());
+        let frost = read_level(legacy_frost, parts.next());
         let mut appearance = Self::query(mode, glass);
         appearance.transparency = transparency;
         appearance.frost = frost;
         appearance
     }
+    pub fn config(self) -> String {
+        let legacy = |level: u8| (level.min(100) + 12) / 25;
+        format!(
+            "{},{},{},{},{},{}",
+            self.mode.name(),
+            self.glass.name(),
+            legacy(self.transparency),
+            legacy(self.frost),
+            self.transparency,
+            self.frost
+        )
+    }
+
     pub fn query(mode: Mode, glass: GlassMode) -> Self {
         let light = match mode {
             Mode::Light => true,
@@ -396,7 +408,7 @@ mod tests {
     fn every_transparency_level_preserves_contrast() {
         for pal in [LIGHT, DARK] {
             for mode in [GlassMode::Clear, GlassMode::System, GlassMode::Tinted] {
-                for level in 0..GLASS_LEVELS as u8 {
+                for level in 0..=100u8 {
                     for r in (0..=255u8).step_by(15) {
                         for g in (0..=255u8).step_by(15) {
                             for b in (0..=255u8).step_by(15) {
@@ -419,20 +431,29 @@ mod tests {
     }
 
     #[test]
-    fn glass_tuning_levels_are_bounded_and_reversible() {
-        assert_eq!(TRANSPARENCY_NAMES[GLASS_LEVEL_DEFAULT as usize], "标准");
-        assert_eq!(FROST_NAMES[GLASS_LEVEL_DEFAULT as usize], "标准");
-        let mut level = GLASS_LEVEL_DEFAULT;
-        for _ in 0..GLASS_LEVELS {
-            level = next_glass_level(level);
+    fn slider_preserves_legacy_samples_and_interpolates() {
+        for (i, value) in [0, 25, 50, 75, 100].into_iter().enumerate() {
+            assert_eq!(tint_delta(value, 40), [40, 20, 0, -20, -40][i]);
+            assert_eq!(tint_delta(value, 36), [36, 18, 0, -18, -36][i]);
+            assert_eq!(frost_blur(8., value), [0., 4., 8., 16., 24.][i]);
+            assert_eq!(frost_blur(11., value), [0., 7., 11., 19., 27.][i]);
         }
-        assert_eq!(level, GLASS_LEVEL_DEFAULT);
-        assert_eq!(next_glass_level(99), 0);
-        assert_eq!(frost_blur(8., 0), 0.);
-        assert_eq!(frost_blur(8., 2), 8.);
-        assert_eq!(frost_blur(8., 4), 24.);
-        assert_eq!(frost_blur(11., 0), 0.);
-        assert_eq!(frost_blur(11., 4), 27.);
+        for base in [8., 11.] {
+            for v in 1..=100 {
+                assert!(frost_blur(base, v) > frost_blur(base, v - 1));
+            }
+        }
+    }
+
+    #[test]
+    fn reads_old_levels_and_exact_percentages() {
+        assert_eq!(read_level(None, None), 50);
+        for n in 0..=4 {
+            assert_eq!(read_level(Some(&n.to_string()), None), 25 * n);
+            assert_eq!(read_level(Some("0"), Some(&n.to_string())), n);
+        }
+        assert_eq!(read_level(Some("1"), Some("bad")), 25);
+        assert_eq!(read_level(Some("2"), Some("119")), 100);
     }
 
     #[test]

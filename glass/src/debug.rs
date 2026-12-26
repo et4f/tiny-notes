@@ -31,13 +31,13 @@ pub unsafe fn apply_scene(app: &mut App, scene: &str) {
     for part in scene.split('+') {
         if let Some(value) = part.strip_prefix("transparency=") {
             if let Ok(level) = value.parse::<u8>() {
-                app.appearance.transparency = level.min((crate::theme::GLASS_LEVELS - 1) as u8);
+                app.appearance.transparency = level.min(4) * 25;
             }
             continue;
         }
         if let Some(value) = part.strip_prefix("frost=") {
             if let Ok(level) = value.parse::<u8>() {
-                app.appearance.frost = level.min((crate::theme::GLASS_LEVELS - 1) as u8);
+                app.appearance.frost = level.min(4) * 25;
             }
             continue;
         }
@@ -300,10 +300,28 @@ pub(crate) mod tests {
             set_gdiplus_token(token);
             load_embedded_font();
 
+            // 玻璃参数用 5 × 5 样本插值，字体逐档实际排版。
+            let mut samples = Vec::new();
+            if std::env::var_os("TINYNOTS_GLASS_PREVIEW").is_some() {
+                for theme in ["light", "dark"] {
+                    for weight in crate::app::FONT_WEIGHTS {
+                        for size in crate::app::FONT_MIN..=crate::app::FONT_MAX {
+                            samples.push(format!("{theme}+studio+weight={weight}+size={size}"));
+                        }
+                    }
+                    for t in 0..=4 {
+                        for f in 0..=4 {
+                            samples.push(format!("{theme}+studio+transparency={t}+frost={f}"));
+                        }
+                    }
+                }
+            }
             for scene in [
                 "light+studio",
                 "dark+studio",
                 "light+studio+menu",
+                "light+studio+narrow+menu",
+                "dark+studio+transparency=3+frost=1+weight=600+size=18+menu",
                 "dark+studio+menu",
                 "light+studio+input",
                 "light+studio+hover-toggle",
@@ -356,7 +374,10 @@ pub(crate) mod tests {
                 "narrow+input",
                 "opening",
                 "empty+input",
-            ] {
+            ]
+            .into_iter()
+            .chain(samples.iter().map(String::as_str))
+            {
                 if let Ok(filter) = std::env::var("TINYNOTS_SCENES") {
                     if !filter.split(',').any(|s| s == scene) {
                         continue;
